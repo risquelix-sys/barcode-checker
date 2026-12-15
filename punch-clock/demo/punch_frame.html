@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>簽到簽退</title><link rel="stylesheet" href="style.css">
+<style>body { background: #fff; padding: 8px 16px; }</style></head>
+<body>
+  <p>現在時間：<span id="clock"></span></p>
+  <label for="pwd">請輸入密碼</label>
+  <input type="password" id="pwd">
+  <div>
+    <button id="btnIn">上班</button>
+    <button id="btnOut" class="out">下班</button>
+  </div>
+  <p id="result"></p>
+<script>
+  function now() { return new Date().toTimeString().slice(0, 8); }
+  setInterval(function () { document.getElementById("clock").textContent = now(); }, 500);
+  function punch(kind) {
+    var r = document.getElementById("result"), p = document.getElementById("pwd").value;
+    r.className = "warn";
+    if (!p) { r.textContent = "請先輸入密碼"; return; }
+    if (p !== "demo123") { r.textContent = "密碼錯誤"; return; }
+    if (!confirm("確定要打「" + kind + "」卡嗎？")) { r.textContent = "已取消"; return; }
+    r.className = "ok";
+    r.textContent = kind + "打卡成功 " + now();
+  }
+  document.getElementById("btnIn").onclick = function () { punch("上班"); };
+  document.getElementById("btnOut").onclick = function () { punch("下班"); };
+</script>
+</body>
+</html>

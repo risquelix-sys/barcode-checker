@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>模擬人事系統｜線上簽到簽退（指定網址 2）</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header>模擬人事系統<small>指定網址 2</small></header>
+<main>
+  <h1>線上簽到簽退</h1>
+  <div id="body"></div>
+</main>
+<script>
+  var b = document.getElementById("body");
+  if (!localStorage.getItem("demo_login")) {
+    b.innerHTML = '<p class="warn">尚未登入，請先登入。</p>';
+  } else {
+    // 舊系統常把表單放在 frame 裡；工具會自動到 frame 裡找密碼欄和按鈕
+    b.innerHTML = '<iframe id="punchFrame" src="punch_frame.html" title="簽到簽退"></iframe>';
+  }
+</script>
+</body>
+</html>

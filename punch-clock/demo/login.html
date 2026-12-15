@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>模擬人事系統｜登入</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header>模擬人事系統<small>示範用，不會連到任何真正的系統</small></header>
+<main>
+  <h1>登入</h1>
+  <label for="account">帳號</label>
+  <input type="text" id="account" autocomplete="off">
+  <label for="password">密碼</label>
+  <input type="password" id="password">
+  <div><button id="btnLogin">登入</button></div>
+  <p id="msg" class="warn"></p>
+  <p style="color:#667">示範帳號 demo，密碼 demo123</p>
+</main>
+<script>
+  localStorage.removeItem("demo_login");   // 每次開登入頁都先登出，示範「要登入才能進指定網址」
+  document.getElementById("btnLogin").onclick = function () {
+    var a = document.getElementById("account").value, p = document.getElementById("password").value;
+    if (a === "demo" && p === "demo123") {
+      localStorage.setItem("demo_login", "demo");
+      location.href = "home.html";
+    } else {
+      document.getElementById("msg").textContent = "帳號或密碼錯誤";
+    }
+  };
+</script>
+</body>
+</html>

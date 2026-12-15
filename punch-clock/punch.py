@@ -86,10 +86,13 @@ def read_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+REPLACE_KEYS = {"punch_buttons"}   # 這些設定整組取代預設值，不合併（按鈕改名時不會殘留預設的上班／下班）
+
+
 def deep_merge(base: dict, extra: dict) -> dict:
     out = dict(base)
     for k, v in (extra or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in REPLACE_KEYS:
             out[k] = deep_merge(out[k], v)
         else:
             out[k] = v
@@ -141,6 +144,7 @@ DEFAULTS: dict = {
     "ignore_https_errors": True,
     "dialogs": {"auto_accept": True, "prompt_value": "{password}"},
     "notify": {"on_failure": True, "on_success": False, "on_missed": True},
+    "punch_buttons": {"上班": 'text="上班"', "下班": 'text="下班"'},
     "flows": {},
     "schedules": [],
     "skip_dates": [],
@@ -184,6 +188,9 @@ def validate_config(cfg: dict) -> None:
             step_action(step, f"流程「{fname}」第 {i} 步")
     if not isinstance(cfg.get("schedules"), list):
         raise ConfigError("schedules 必須是清單（每一筆前面加「- 」）")
+    buttons = cfg.get("punch_buttons")
+    if not isinstance(buttons, dict) or not buttons:
+        raise ConfigError("punch_buttons 格式錯誤，請參考 config.example.yaml（上班、下班各一行）")
     for i, s in enumerate(cfg["schedules"], 1):
         if not isinstance(s, dict):
             raise ConfigError(f"排程第 {i} 筆格式錯誤")
@@ -193,6 +200,16 @@ def validate_config(cfg: dict) -> None:
                               f"目前有的流程：{', '.join(flows)}")
         if "time" not in s and "at" not in s:
             raise ConfigError(f"排程「{s.get('name') or i}」需要 time（每週固定）或 at（指定日期時間）")
+        if flow_uses_punch(cfg, flow):
+            pk = schedule_punch(s)
+            if not pk:
+                raise ConfigError(f"排程「{s.get('name') or i}」要按上班還是下班？"
+                                  "請在這筆排程加一行 punch: 上班 或 punch: 下班")
+            try:
+                resolve_punch(cfg, pk)
+            except ConfigError:
+                raise ConfigError(f"排程「{s.get('name') or i}」的 punch: {pk} 不在 punch_buttons 裡"
+                                  f"（目前有：{', '.join(buttons)}）") from None
     # 試著展開一個月的排程，順便檢查所有日期、時間、星期的寫法
     now = datetime.now()
     expand_jobs(cfg, now - timedelta(days=1), now + timedelta(days=31))
@@ -200,6 +217,45 @@ def validate_config(cfg: dict) -> None:
 
 def first_flow(cfg: dict) -> str:
     return next(iter(cfg["flows"]))
+
+
+PUNCH_TOKEN = "{punch_button}"
+PUNCH_ALIASES = {"in": "上班", "on": "上班", "out": "下班", "off": "下班"}
+
+
+def flow_uses_punch(cfg: dict, flow: str) -> bool:
+    return PUNCH_TOKEN in json.dumps(cfg["flows"].get(flow, []), ensure_ascii=False, default=str)
+
+
+def schedule_punch(s: dict) -> str | None:
+    """排程要按上班還是下班：看 punch，沒寫就從名稱判斷。"""
+    if s.get("punch"):
+        return str(s["punch"]).strip()
+    name = str(s.get("name") or "")
+    for k in ("上班", "下班"):
+        if k in name:
+            return k
+    return None
+
+
+def resolve_punch(cfg: dict, value) -> str | None:
+    """把 上班／下班／in／out／1／2 轉成 punch_buttons 裡的名稱。"""
+    if value is None or str(value).strip() == "":
+        return None
+    v = str(value).strip()
+    keys = list((cfg.get("punch_buttons") or {}).keys())
+    if v in keys:
+        return v
+    alias = PUNCH_ALIASES.get(v.lower(), v)
+    if alias in keys:
+        return alias
+    # 按鈕改了名字（例如「簽到」「簽退」）：上班＝第 1 個、下班＝第 2 個
+    pos = {"上班": 0, "下班": 1}.get(alias)
+    if pos is not None and len(keys) > pos:
+        return keys[pos]
+    if v.isdigit() and 1 <= int(v) <= len(keys):
+        return keys[int(v) - 1]
+    raise ConfigError(f"不認得「{v}」，可以用的有：{', '.join(keys)}")
 
 
 def step_action(step, where: str) -> str:
@@ -311,13 +367,15 @@ class Job:
     when: datetime
     name: str
     flow: str
+    punch: str | None = None
 
     @property
     def key(self) -> str:
         return f"{self.when:%Y-%m-%d %H:%M}|{self.name}"
 
     def label(self) -> str:
-        return f"{self.when:%Y-%m-%d}（{WEEKDAY_ZH[self.when.weekday()]}）{self.when:%H:%M}  {self.name}"
+        extra = f"（按{self.punch}）" if self.punch and self.punch not in self.name else ""
+        return f"{self.when:%Y-%m-%d}（{WEEKDAY_ZH[self.when.weekday()]}）{self.when:%H:%M}  {self.name}{extra}"
 
 
 def expand_jobs(cfg: dict, start: datetime, end: datetime) -> list[Job]:
@@ -330,12 +388,18 @@ def expand_jobs(cfg: dict, start: datetime, end: datetime) -> list[Job]:
             continue
         name = str(s.get("name") or f"排程{i}")
         flow = s.get("flow") or first_flow(cfg)
+        punch = schedule_punch(s)
+        if punch:
+            try:
+                punch = resolve_punch(cfg, punch)  # in／out／1／2 → 上班／下班
+            except ConfigError:
+                pass
         if "at" in s:
             ats = s["at"] if isinstance(s["at"], list) else [s["at"]]
             for a in ats:
                 t = parse_datetime(a)
                 if start <= t <= end:
-                    jobs.append(Job(t, name, flow))
+                    jobs.append(Job(t, name, flow, punch))
         if "time" in s:
             times = s["time"] if isinstance(s["time"], list) else [s["time"]]
             times = [parse_hhmm(t) for t in times]
@@ -346,7 +410,7 @@ def expand_jobs(cfg: dict, start: datetime, end: datetime) -> list[Job]:
                     for tm in times:
                         t = datetime.combine(d, tm)
                         if start <= t <= end:
-                            jobs.append(Job(t, name, flow))
+                            jobs.append(Job(t, name, flow, punch))
                 d += timedelta(days=1)
     jobs.sort(key=lambda j: j.when)
     return jobs
@@ -380,6 +444,22 @@ def get_secret(cfg: dict, which: str) -> str:
 
 
 # ───────────────────────── 瀏覽器操作 ─────────────────────────
+
+CLICKABLE_JS = """el => {
+  const t = el.tagName;
+  if (t === 'BUTTON' || t === 'A' || t === 'SUMMARY' || t === 'LABEL') return true;
+  if (t === 'INPUT') return ['button', 'submit', 'image', 'reset', 'checkbox', 'radio'].includes((el.type || '').toLowerCase());
+  if (el.getAttribute('role') === 'button' || el.hasAttribute('onclick') || el.onclick) return true;
+  return getComputedStyle(el).cursor === 'pointer';
+}"""
+
+
+def _is_clickable(el) -> bool:
+    try:
+        return bool(el.evaluate(CLICKABLE_JS))
+    except Exception:
+        return False
+
 
 def resolve_url(url: str, cfg: dict) -> str:
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url) or url.startswith("about:"):
@@ -425,12 +505,15 @@ class FlowRunner:
         self.vars = variables
         self.test = test
         self.page = None
+        self._own_tab = False
         context.on("page", self._on_new_page)
         self.page = context.new_page()
 
     # ── 視窗與對話框 ──
     def _on_new_page(self, page) -> None:
         page.on("dialog", self._on_dialog)
+        if self._own_tab:
+            return
         if self.page is not None and self.cfg.get("follow_new_window", True):
             log.info("    偵測到新視窗，之後的步驟改在新視窗執行")
             self.page = page
@@ -459,7 +542,7 @@ class FlowRunner:
 
     # ── 共用 ──
     def sub(self, s) -> str:
-        return re.sub(r"\{(username|password2?|url|name)\}",
+        return re.sub(r"\{(username|password2?|url|name|punch)\}",
                       lambda m: self.vars.get(m[1], ""), str(s))
 
     def scope(self, step):
@@ -470,14 +553,47 @@ class FlowRunner:
                 scope = scope.frame_locator(self.sub(f))
         return scope
 
-    def locate(self, target, step):
-        loc = self.scope(step).locator(self.sub(target))
-        first = loc.first
-        first.wait_for(state="visible")
-        n = loc.count()
-        if n > 1:
-            log.info(f"    注意：「{target}」符合 {n} 個元素，使用第一個。若點錯請改用更精確的寫法")
-        return first
+    def locate(self, target, step, clickable=False):
+        sel = self.sub(target)
+        if step.get("frame"):
+            loc = self.scope(step).locator(sel)
+            first = loc.first
+            first.wait_for(state="visible")
+            if loc.count() > 1:
+                log.info(f"    注意：「{target}」符合 {loc.count()} 個元素，使用第一個。若點錯請改用更精確的寫法")
+            return first
+        return self._find_in_frames(lambda fr: fr.locator(sel), str(target), clickable)
+
+    def _find_in_frames(self, make, label: str, clickable: bool = False):
+        """在主畫面和所有 frame 裡找第一個看得到的目標（舊系統常把欄位、按鈕放在 frame 裡）。
+        要點擊時，同名的標題文字和按鈕並存（例如標題「登入」和按鈕「登入」），優先選按鈕。"""
+        page = self._current_page()
+        timeout = float(self.cfg["timeout_sec"])
+        deadline = time.monotonic() + timeout
+        while True:
+            found = []
+            for fr in page.frames:
+                try:
+                    loc = make(fr)
+                    for k in range(min(loc.count(), 20)):
+                        el = loc.nth(k)
+                        if el.is_visible():
+                            found.append(el)
+                except Exception:
+                    continue
+            if found:
+                if len(found) > 1 and clickable:
+                    btns = [el for el in found if _is_clickable(el)]
+                    if len(btns) == 1:
+                        return btns[0]
+                    if btns:
+                        found = btns
+                if len(found) > 1:
+                    log.info(f"    注意：「{label}」符合 {len(found)} 個元素，使用第一個。若點錯請改用更精確的寫法")
+                return found[0]
+            if time.monotonic() > deadline:
+                raise StepError(f"等了 {timeout:g} 秒還找不到「{label}」")
+            page.wait_for_timeout(300)
 
     def screenshot(self, tag: str) -> Path | None:
         try:
@@ -493,6 +609,15 @@ class FlowRunner:
     def run(self, steps: list) -> None:
         for i, step in enumerate(steps, 1):
             act = step_action(step, f"第 {i} 步")
+            if isinstance(step.get(act), str) and step[act].strip() == PUNCH_TOKEN:
+                which = self.vars.get("punch")
+                buttons = self.cfg.get("punch_buttons") or {}
+                if not which or which not in buttons:
+                    raise StepError(f"第 {i} 步要按上班或下班，但這次沒有指定要按哪一個")
+                note = step.get("note")
+                step = dict(step)
+                step[act] = buttons[which]
+                step["note"] = f"{note}（{which}）" if note else f"按「{which}」"
             desc = describe(step, act)
             if self.test and step.get("skip_in_test"):
                 log.info(f"  第 {i} 步：{desc}  →【測試模式，略過】")
@@ -509,8 +634,28 @@ class FlowRunner:
                     continue
                 raise StepError(f"第 {i} 步「{desc}」失敗：{reason}") from None
 
+    def _settle(self, page, ms: int = 5000) -> None:
+        """等目前頁面載入、連線安靜下來（例如按登入後，等登入完成再開下一個網址）。"""
+        for state, t in (("load", None), ("networkidle", ms)):
+            try:
+                page.wait_for_load_state(state, timeout=t)
+            except Exception:
+                pass
+
     def do_goto(self, url, step):
-        self._current_page().goto(resolve_url(self.sub(url), self.cfg), wait_until="load")
+        target = resolve_url(self.sub(url), self.cfg)
+        page = self._current_page()
+        if page.url and not page.url.startswith("about:"):
+            self._settle(page)
+        if step.get("new_tab"):
+            self._own_tab = True
+            try:
+                page = self.ctx.new_page()
+            finally:
+                self._own_tab = False
+            self.page = page
+            log.info("    （在新分頁開啟）")
+        page.goto(target, wait_until="load")
 
     def _click_point(self, pt, double=False):
         """座標點擊沒辦法「等按鈕出現」，所以先等網頁載入、連線安靜下來，再多等一下。"""
@@ -533,14 +678,14 @@ class FlowRunner:
         if pt:
             self._click_point(pt)
         else:
-            self.locate(target, step).click()
+            self.locate(target, step, clickable=True).click()
 
     def do_dblclick(self, target, step):
         pt = as_point(target)
         if pt:
             self._click_point(pt, double=True)
         else:
-            self.locate(target, step).dblclick()
+            self.locate(target, step, clickable=True).dblclick()
 
     def do_fill(self, target, step):
         value = self.sub(step.get("value", ""))
@@ -589,7 +734,11 @@ class FlowRunner:
         self.locate(target, step)
 
     def do_expect_text(self, text, step):
-        self.scope(step).get_by_text(self.sub(text)).first.wait_for(state="visible")
+        t = self.sub(text)
+        if step.get("frame"):
+            self.scope(step).get_by_text(t).first.wait_for(state="visible")
+        else:
+            self._find_in_frames(lambda fr: fr.get_by_text(t), t)
 
     def do_switch_window(self, which, step):
         pages = [p for p in self.ctx.pages if not p.is_closed()]
@@ -639,7 +788,8 @@ def describe(step: dict, act: str) -> str:
     return text
 
 
-def run_flow(cfg: dict, flow: str, label: str, test: bool = False, headless: bool | None = None) -> bool:
+def run_flow(cfg: dict, flow: str, label: str, test: bool = False, headless: bool | None = None,
+             punch: str | None = None) -> bool:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -652,6 +802,7 @@ def run_flow(cfg: dict, flow: str, label: str, test: bool = False, headless: boo
         "password": get_secret(cfg, "password"),
         "url": str(cfg.get("url") or ""),
         "name": label,
+        "punch": punch or "",
     }
     variables["password2"] = get_secret(cfg, "password2") or variables["password"]
     used = json.dumps(steps, ensure_ascii=False, default=str)
@@ -660,11 +811,16 @@ def run_flow(cfg: dict, flow: str, label: str, test: bool = False, headless: boo
                           "或在 config.yaml 的 password 填入。")
     if "{url}" in used and not variables["url"]:
         raise ConfigError("config.yaml 的 url（人事系統網址）還沒填。")
+    if PUNCH_TOKEN in used and not punch:
+        if not test:
+            raise ConfigError("這次沒有指定要按上班還是下班。")
+        variables["punch"] = next(iter(cfg["punch_buttons"]))  # 測試模式最後一步不會按，先選第一個
 
     if headless is None:
         headless = bool(cfg["browser"].get("headless"))
     b = cfg["browser"]
-    log.info(f"▶ 開始：{label}（流程「{flow}」{'，測試模式' if test else ''}）")
+    which = f"，按「{variables['punch']}」" if PUNCH_TOKEN in used else ""
+    log.info(f"▶ 開始：{label}（流程「{flow}」{which}{'，測試模式' if test else ''}）")
     with sync_playwright() as p:
         browser = launch_browser(p, cfg, headless)
         try:
@@ -699,7 +855,8 @@ def run_flow(cfg: dict, flow: str, label: str, test: bool = False, headless: boo
 
 
 def run_with_retries(cfg: dict, flow: str, label: str, test: bool = False,
-                     headless: bool | None = None, block_notify: bool = False) -> bool:
+                     headless: bool | None = None, block_notify: bool = False,
+                     punch: str | None = None) -> bool:
     tries = 1 + max(0, int(cfg.get("retries") or 0))
     for n in range(1, tries + 1):
         if n > 1:
@@ -707,7 +864,7 @@ def run_with_retries(cfg: dict, flow: str, label: str, test: bool = False,
             log.info(f"  {wait} 秒後重試（第 {n}/{tries} 次）…")
             time.sleep(wait)
         try:
-            ok = run_flow(cfg, flow, label, test, headless)
+            ok = run_flow(cfg, flow, label, test, headless, punch)
         except ConfigError as e:
             # 設定問題重試也沒用，直接結束
             log.info(f"✖ {e}")
@@ -813,7 +970,7 @@ def cmd_daemon(cfg_path: Path) -> int:
             for job in due:
                 state[job.key] = {"status": "running", "at": datetime.now().isoformat(timespec="seconds")}
                 save_state(state)
-                ok = run_with_retries(cfg, job.flow, job.name)
+                ok = run_with_retries(cfg, job.flow, job.name, punch=job.punch)
                 state[job.key] = {"status": "ok" if ok else "failed",
                                   "at": datetime.now().isoformat(timespec="seconds")}
                 save_state(state)
@@ -977,9 +1134,9 @@ def cmd_pick(cfg: dict, url: str | None) -> int:
     b = cfg["browser"]
     with out_file.open("a", encoding="utf-8") as f:
         f.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S}  {target} =====\n")
-    print("瀏覽器開啟後，照平常打卡的順序操作（登入、進入 3 個指定網址、輸入密碼…）。")
+    print("瀏覽器開啟後，照平常打卡的順序操作（登入、進入指定網址、輸入密碼…）。")
     print("每點一下，這裡會顯示那個位置在 config.yaml 的寫法；每換一頁，會顯示目前網址。")
-    print("⚠ 最後的「確定」請用【滑鼠右鍵】點：只記錄位置，不會真的按下，避免多打一次卡。")
+    print("⚠ 最後的「上班」「下班」按鈕請用【滑鼠右鍵】點：只記錄位置，不會真的按下，避免多打一次卡。")
     print(f"全部紀錄也會存到 {out_file}")
     print("操作完把瀏覽器視窗關掉即可結束。\n")
     with sync_playwright() as p:
@@ -1217,14 +1374,30 @@ def cmd_set_password(cfg: dict) -> int:
         print(f"儲存失敗：{e}\n可改在 config.yaml 的 password 直接填寫。")
         return 1
     print("✔ 密碼已存進 Windows 認證管理員。")
-    pw2 = getpass.getpass("打卡時第二次輸入的密碼若跟登入密碼「不同」，請輸入；相同的話直接按 Enter 跳過：")
+    pw2 = getpass.getpass("打卡頁密碼欄要輸入的密碼若跟登入密碼「不同」，請輸入；相同的話直接按 Enter 跳過：")
     if pw2:
         if getpass.getpass("再輸入一次確認：") != pw2:
             print("兩次輸入不一樣，第二組密碼沒有儲存。")
             return 1
         kr.set_password(KEYRING_SERVICE, user + "#2", pw2)
-        print("✔ 第二組密碼已儲存。流程中請用 '{password2}' 代表它。")
+        print("✔ 第二組密碼已儲存。請把 config.yaml 流程裡密碼欄那一步的 value 改成 '{password2}'。")
     return 0
+
+
+def ask_punch(cfg: dict) -> str | None:
+    keys = list(cfg["punch_buttons"])
+    print("這次要按哪一個？")
+    for i, k in enumerate(keys, 1):
+        print(f"  {i}. {k}")
+    try:
+        ans = input("請輸入號碼後按 Enter：").strip()
+    except EOFError:
+        return None
+    try:
+        return resolve_punch(cfg, ans)
+    except ConfigError as e:
+        print(e)
+        return None
 
 
 def cmd_next(cfg: dict, days: int) -> int:
@@ -1232,7 +1405,7 @@ def cmd_next(cfg: dict, days: int) -> int:
     jobs = expand_jobs(cfg, now, now + timedelta(days=days))
     print(f"未來 {days} 天共 {len(jobs)} 次打卡：")
     for j in jobs:
-        print(f"  • {j.label()}（流程：{j.flow}）")
+        print(f"  • {j.label()}")
     return 0
 
 
@@ -1244,6 +1417,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init", help="建立 config.yaml")
     r = sub.add_parser("run", help="立即執行一次打卡")
     r.add_argument("--flow", help="要執行的流程名稱（預設第一個）")
+    r.add_argument("--punch", help="按上班或下班：上班／下班，也可寫 in／out 或 1／2")
     r.add_argument("--name", default=None, help="這次執行的名稱（記錄用）")
     r.add_argument("--test", action="store_true", help="測試模式：skip_in_test 的步驟不執行")
     g = r.add_mutually_exclusive_group()
@@ -1276,8 +1450,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.no_retry or args.test:
                 cfg["retries"] = 0
             headless = True if args.headless else (False if args.show else None)
-            ok = run_with_retries(cfg, flow, args.name or ("測試" if args.test else "手動打卡"),
-                                  test=args.test, headless=headless, block_notify=True)
+            punch = resolve_punch(cfg, args.punch)
+            if punch is None and flow_uses_punch(cfg, flow) and not args.test:
+                punch = ask_punch(cfg)
+                if punch is None:
+                    log.info("沒有選擇上班或下班，取消。")
+                    return 1
+            label = args.name or ("測試" if args.test else (f"{punch}打卡" if punch else "手動打卡"))
+            ok = run_with_retries(cfg, flow, label, test=args.test, headless=headless,
+                                  block_notify=True, punch=punch)
             return 0 if ok else 2
         if args.cmd == "daemon":
             return cmd_daemon(cfg_path)

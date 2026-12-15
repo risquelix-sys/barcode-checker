@@ -1,6 +1,7 @@
-# 示範設定：對 demo/mock_hr.html（模擬人事系統）打卡，用來確認工具在你的電腦能正常運作。
-# 執行：python punch.py --config demo/config.demo.yaml run
-url: 'mock_hr.html'
+# 示範設定：對 demo 資料夾裡的模擬人事系統打卡，確認工具在你的電腦能正常運作。
+# 流程和真正的設定一樣：登入 → 依序進入 2 個指定網址（分頁）→ 找到密碼欄輸入密碼 → 按上班或下班
+# 執行：雙擊「示範.bat」（按上班），或 python punch.py --config demo/config.demo.yaml run --punch out（按下班）
+url: 'login.html'
 username: 'demo'
 password: 'demo123'        # 示範用；真正的密碼請用「設定密碼.bat」
 
@@ -12,26 +13,32 @@ flows:
     - fill: '#password'
       value: '{password}'
     - click: 'text="登入"'
-    - click: 'text="出勤管理"'
-      note: '指定位置 1'
-    - click: {x: 500, y: 340}
-      note: '指定位置 2（上班打卡，座標）'
-    - click: '#btnSubmit'
-      note: '指定位置 3（送出）'
-    - fill: '#confirmPwd'
+    - goto: 'leave.html'
+      new_tab: true
+      note: '指定網址 1（請假單）'
+    - goto: 'punch.html'
+      new_tab: true
+      note: '指定網址 2（線上簽到簽退）'
+    - fill: 'input[type="password"]'
       value: '{password}'
-    - click: 'text="確定"'
+    - click: '{punch_button}'
       skip_in_test: true
-    - expect_text: '打卡成功'
+    - expect_text: '{punch}打卡成功'
       skip_in_test: true
+
+punch_buttons:
+  上班: 'text="上班"'
+  下班: 'text="下班"'
 
 schedules:
   - name: 上班
     time: '07:50'
     days: '一~五'
+    punch: 上班
   - name: 下班
     time: 17:35            # 故意不加引號，程式也能正確解讀
     days: [一, 二, 三, 四, 五]
+    # 沒寫 punch：名稱含「下班」，自動按「下班」
 
 skip_dates: [2026-12-25]
 

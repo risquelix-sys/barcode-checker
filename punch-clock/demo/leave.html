@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>模擬人事系統｜請假單（指定網址 1）</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header>模擬人事系統<small>指定網址 1</small></header>
+<main>
+  <h1>請假單</h1>
+  <div id="body"></div>
+</main>
+<script>
+  var b = document.getElementById("body");
+  if (!localStorage.getItem("demo_login")) {
+    b.innerHTML = '<p class="warn">尚未登入，請先登入。</p>';
+  } else {
+    b.innerHTML = '<table><tr><th>假別</th><th>日期</th><th>狀態</th></tr>' +
+      '<tr><td>特休</td><td>2026-12-24</td><td>已核准</td></tr></table>' +
+      '<p>（示範頁面：這一頁只是依序經過，不需要操作）</p>';
+  }
+</script>
+</body>
+</html>

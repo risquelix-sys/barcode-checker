@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><title>模擬人事系統｜首頁</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header>模擬人事系統<small>示範用</small></header>
+<main>
+  <h1 id="title">首頁</h1>
+  <p id="info"></p>
+</main>
+<script>
+  var who = localStorage.getItem("demo_login");
+  document.getElementById("info").textContent = who ? "歡迎，" + who + "。已登入。" : "尚未登入。";
+</script>
+</body>
+</html>
