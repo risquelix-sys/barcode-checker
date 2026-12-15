@@ -1014,6 +1014,167 @@ def cmd_pick(cfg: dict, url: str | None) -> int:
 
 # ───────────────────────── 其他指令 ─────────────────────────
 
+# ───────────────────────── 測試網址（check-urls） ─────────────────────────
+
+PROBE_JS = """() => ({
+  pwd: Array.from(document.querySelectorAll('input[type=password]')).filter(e => e.offsetParent !== null).length,
+  java: document.querySelectorAll('applet, object[type*=java], embed[type*=java], object[classid*=java]').length,
+  text: (document.body ? document.body.innerText : '').trim().replace(/\\s+/g, ' ').slice(0, 60)
+})"""
+
+
+def flow_urls(cfg: dict) -> list[str]:
+    """流程裡 goto 的網址（人事系統首頁 {url} 除外）。"""
+    urls: list[str] = []
+    for steps in cfg["flows"].values():
+        for st in steps:
+            if isinstance(st, dict) and "goto" in st:
+                u = str(st["goto"]).strip()
+                if "{url}" not in u and u not in urls:
+                    urls.append(u)
+    return urls
+
+
+def probe_url(page, url: str, cfg: dict, tag: str) -> dict:
+    """開啟網址，記錄結果並截圖。"""
+    info: dict = {"url": url}
+    try:
+        resp = page.goto(resolve_url(url, cfg), wait_until="load")
+        info["status"] = resp.status if resp else None
+    except Exception as e:
+        msg = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        if "Download is starting" in msg:
+            info["download"] = True
+        else:
+            info["error"] = msg
+        return info
+    try:
+        page.wait_for_load_state("networkidle", timeout=5000)
+    except Exception:
+        pass
+    info["final"] = page.url
+    try:
+        info["title"] = page.title()
+    except Exception:
+        info["title"] = ""
+    info.update(pwd=0, java=0, text="")
+    for fr in page.frames:  # 舊系統常用 frame，每個 frame 都要看
+        try:
+            r = fr.evaluate(PROBE_JS)
+        except Exception:
+            continue
+        info["pwd"] += r["pwd"]
+        info["java"] += r["java"]
+        if not info["text"] and r["text"]:
+            info["text"] = r["text"]
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        path = SHOT_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{tag}.png"
+        page.screenshot(path=str(path), full_page=True)
+        info["shot"] = str(path)
+    except Exception:
+        pass
+    return info
+
+
+def describe_probe(info: dict, logged_in: bool) -> str:
+    if info.get("download"):
+        return "✖ 開啟後會下載檔案（可能是 Java 程式），工具無法操作這種頁面"
+    if info.get("error"):
+        return f"✖ 打不開：{info['error']}"
+    status = info.get("status")
+    if status and status >= 400:
+        return f"✖ 伺服器回應錯誤 {status}"
+    head = ""
+    if info.get("java"):
+        head = "⚠ 頁面含 Java 元件，裡面的按鈕工具可能點不到。"
+    if info.get("pwd"):
+        if logged_in:
+            return head + "⚠ 畫面上有密碼欄：可能被要求重新登入，也可能是頁面本身的確認密碼欄，請看截圖判斷"
+        return head + "畫面上有密碼欄（應該是要求登入）"
+    return head + ("✔ 成功開啟" if logged_in else "未登入也能直接開啟")
+
+
+def cmd_check_urls(cfg: dict, urls: list[str], login_fn=None) -> int:
+    """在「未登入」與「登入後」兩種情況下直接開啟網址，判斷能否用 goto。"""
+    from playwright.sync_api import sync_playwright
+
+    urls = urls or flow_urls(cfg)
+    if not urls:
+        print("沒有要測試的網址。請在 config.yaml 的流程裡用 - goto: '網址' 寫好指定網址，")
+        print("或執行：python punch.py check-urls \"網址1\" \"網址2\"")
+        return 1
+    login_url = str(cfg.get("url") or "").strip() or urls[0]
+    report: list[str] = []
+
+    def out(line: str = "") -> None:
+        print(line, flush=True)
+        report.append(line)
+
+    out(f"═══ 測試網址 {datetime.now():%Y-%m-%d %H:%M} ═══")
+    for i, u in enumerate(urls, 1):
+        out(f"網址 {i}：{u}")
+    b = cfg["browser"]
+    results: dict = {}
+    with sync_playwright() as p:
+        browser = launch_browser(p, cfg, headless=False)
+        opts = dict(viewport={"width": int(b["width"]), "height": int(b["height"])},
+                    ignore_https_errors=bool(cfg.get("ignore_https_errors", True)), locale="zh-TW")
+        # 1. 未登入，直接開啟
+        out("\n【1/2】未登入，直接開啟…")
+        ctx = browser.new_context(**opts)
+        ctx.set_default_timeout(float(cfg["timeout_sec"]) * 1000)
+        page = ctx.new_page()
+        for i, u in enumerate(urls, 1):
+            results[("before", i)] = probe_url(page, u, cfg, f"測試網址{i}_未登入")
+        ctx.close()
+        # 2. 登入後開啟
+        out("\n【2/2】請在開啟的瀏覽器登入人事系統…")
+        ctx = browser.new_context(**opts)
+        ctx.set_default_timeout(float(cfg["timeout_sec"]) * 1000)
+        page = ctx.new_page()
+        try:
+            page.goto(resolve_url(login_url, cfg))
+        except Exception as e:
+            out(f"  開啟登入頁失敗：{str(e).splitlines()[0]}")
+        if login_fn:
+            login_fn(page)
+        else:
+            input("  登入完成、看到人事系統主畫面後，回到這個黑色視窗按 Enter 繼續…")
+        for i, u in enumerate(urls, 1):
+            results[("after", i)] = probe_url(page, u, cfg, f"測試網址{i}_登入後")
+        ctx.close()
+        browser.close()
+
+    out("\n═══ 結果 ═══")
+    verdicts = []
+    for i, u in enumerate(urls, 1):
+        before, after = results[("before", i)], results[("after", i)]
+        out(f"\n網址 {i}" + (f"（{after.get('title')}）" if after.get("title") else ""))
+        out(f"  未登入：{describe_probe(before, False)}")
+        out(f"  登入後：{describe_probe(after, True)}")
+        if after.get("final") and after["final"] != resolve_url(u, cfg):
+            out(f"  （開啟後被轉到：{after['final']}）")
+        if after.get("text"):
+            out(f"  畫面文字開頭：{after['text']}")
+        if after.get("shot"):
+            out(f"  截圖：{after['shot']}")
+        ok = not (after.get("download") or after.get("error") or after.get("pwd") or after.get("java")
+                  or (after.get("status") or 0) >= 400)
+        verdicts.append(ok)
+    out("\n═══ 判斷 ═══")
+    if all(verdicts):
+        out("✔ 每個網址登入後都能直接開啟，可以用 - goto: 寫進流程。請再打開截圖確認畫面正確。")
+    else:
+        out("⚠ 有網址登入後無法直接開啟或需要確認（見上方 ⚠ / ✖），請看截圖；")
+        out("  無法直接開啟的那一步，改用「找位置.bat」查出按鈕寫法，用 - click: 點進去。")
+    LOG_DIR.mkdir(exist_ok=True)
+    with (LOG_DIR / "check_urls.txt").open("a", encoding="utf-8") as f:
+        f.write("\n".join(report) + "\n\n")
+    print(f"\n結果也存在 {LOG_DIR / 'check_urls.txt'}")
+    return 0 if all(verdicts) else 2
+
+
 def cmd_init(cfg_path: Path) -> int:
     example = BASE_DIR / "config.example.yaml"
     if cfg_path.exists():
@@ -1095,6 +1256,8 @@ def main(argv: list[str] | None = None) -> int:
     pk = sub.add_parser("pick", help="開啟網頁，點哪裡就顯示該位置的寫法")
     pk.add_argument("--url", help="要開啟的網址（預設 config.yaml 的 url）")
     sub.add_parser("set-password", help="把密碼存進 Windows 認證管理員")
+    cu = sub.add_parser("check-urls", help="測試指定網址能否在登入後直接開啟")
+    cu.add_argument("urls", nargs="*", help="要測試的網址（預設：流程裡 goto 的網址）")
     args = ap.parse_args(argv)
 
     cfg_path = Path(args.config).resolve()
@@ -1122,6 +1285,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_next(cfg, args.days)
         if args.cmd == "pick":
             return cmd_pick(cfg, args.url)
+        if args.cmd == "check-urls":
+            return cmd_check_urls(cfg, args.urls)
         if args.cmd == "set-password":
             return cmd_set_password(cfg)
     except ConfigError as e:
