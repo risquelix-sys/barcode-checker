@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>模擬人事系統（測試用）</title>
+<style>
+  body { margin: 0; font-family: "Microsoft JhengHei", sans-serif; background: #f3f5f8; }
+  header { height: 56px; background: #2f4a6d; color: #fff; display: flex; align-items: center; padding: 0 24px; font-size: 20px; }
+  .card { background: #fff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.12); padding: 24px; }
+  #login { width: 320px; margin: 120px auto; }
+  #login label { display: block; margin: 12px 0 4px; }
+  #login input { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; }
+  button { font-size: 16px; padding: 8px 20px; cursor: pointer; }
+  #main { display: none; }
+  nav { position: absolute; left: 0; top: 56px; bottom: 0; width: 180px; background: #e4e9f0; padding-top: 16px; }
+  nav a { display: block; padding: 10px 20px; color: #2f4a6d; text-decoration: none; }
+  nav a:hover { background: #d3dbe6; }
+  #attendance { display: none; }
+  /* 上班／下班按鈕固定位置，讓座標點擊 {x: 500, y: 340} 能點到「上班打卡」 */
+  .punch { position: absolute; width: 200px; height: 80px; font-size: 22px; border: 2px solid #2f4a6d; background: #fff; border-radius: 8px; }
+  .punch.sel { background: #2f4a6d; color: #fff; }
+  #btnIn  { left: 400px; top: 300px; }
+  #btnOut { left: 640px; top: 300px; }
+  #btnSubmit { position: absolute; left: 400px; top: 420px; }
+  #modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.35); }
+  #modal .card { width: 300px; margin: 200px auto; }
+  #modal input { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; margin: 8px 0 16px; }
+  #result { position: absolute; left: 400px; top: 500px; font-size: 22px; }
+</style>
+</head>
+<body>
+<header>模擬人事系統（僅供測試打卡工具）</header>
+
+<div id="login" class="card">
+  <label for="account">帳號</label>
+  <input id="account" autocomplete="off">
+  <label for="password">密碼</label>
+  <input id="password" type="password">
+  <p id="loginMsg" style="color:#c00"></p>
+  <button id="btnLogin" onclick="login()">登入</button>
+</div>
+
+<div id="main">
+  <nav>
+    <a href="#" onclick="showAttendance();return false;">出勤管理</a>
+    <a href="#" onclick="return false;">請假申請</a>
+    <a href="#" onclick="return false;">薪資查詢</a>
+  </nav>
+  <div id="attendance">
+    <button id="btnIn" class="punch" onclick="choose('上班')">上班打卡</button>
+    <button id="btnOut" class="punch" onclick="choose('下班')">下班打卡</button>
+    <button id="btnSubmit" onclick="openModal()">送出</button>
+    <div id="result"></div>
+  </div>
+</div>
+
+<div id="modal">
+  <div class="card">
+    <div>請再次輸入密碼以確認</div>
+    <input id="confirmPwd" type="password">
+    <button onclick="confirmPunch()">確定</button>
+    <button onclick="closeModal()">取消</button>
+  </div>
+</div>
+
+<script>
+  let loginPwd = '', kind = '';
+  function login() {
+    const a = document.getElementById('account').value.trim();
+    loginPwd = document.getElementById('password').value;
+    if (!a || !loginPwd) { document.getElementById('loginMsg').textContent = '請輸入帳號密碼'; return; }
+    // 模擬伺服器延遲
+    setTimeout(() => {
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('main').style.display = 'block';
+    }, 600);
+  }
+  function showAttendance() { setTimeout(() => document.getElementById('attendance').style.display = 'block', 400); }
+  function choose(k) {
+    kind = k;
+    document.querySelectorAll('.punch').forEach(b => b.classList.toggle('sel', b.textContent.startsWith(k)));
+  }
+  function openModal() {
+    if (!kind) { alert('請先選擇上班或下班'); return; }
+    document.getElementById('modal').style.display = 'block';
+  }
+  function closeModal() { document.getElementById('modal').style.display = 'none'; }
+  function confirmPunch() {
+    const pwd = document.getElementById('confirmPwd').value;
+    closeModal();
+    const r = document.getElementById('result');
+    if (pwd !== loginPwd) { r.textContent = '密碼錯誤，打卡未完成'; r.style.color = '#c00'; return; }
+    if (!confirm('確定要' + kind + '打卡嗎？')) { r.textContent = '已取消'; return; }
+    const t = new Date().toTimeString().slice(0, 8);
+    r.textContent = '打卡成功：' + kind + ' ' + t;
+    r.style.color = '#080';
+  }
+</script>
+</body>
+</html>
