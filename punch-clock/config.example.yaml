@@ -39,13 +39,15 @@ flows:
       value: '{password}'
     - click: 'text="登入"'             # 登入按鈕
 
-    # ─ 指定位置 1～3 ─
-    - click: 'text="出勤管理"'
-      note: '指定位置 1'
-    - click: {x: 500, y: 340}
-      note: '指定位置 2'
-    - click: '#btnSubmit'
-      note: '指定位置 3'
+    # ─ 指定網址 1～3：登入後依序直接開啟（換成實際網址）─
+    # 網址可從 Edge 網址列複製，或看「找位置.bat」換頁時顯示的網址。
+    # 若某一頁直接開啟會被要求重新登入，那一步改回用點擊，例如 - click: 'text="出勤管理"'
+    - goto: 'https://hr.example.com/指定網址1'
+      note: '指定網址 1'
+    - goto: 'https://hr.example.com/指定網址2'
+      note: '指定網址 2'
+    - goto: 'https://hr.example.com/指定網址3'
+      note: '指定網址 3'
 
     # ─ 再輸入一次密碼，按確定 ─
     - fill: '#confirmPwd'

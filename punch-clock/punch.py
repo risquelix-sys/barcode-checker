@@ -931,6 +931,14 @@ def format_pick(n: int, info: dict) -> str:
     return "\n".join(lines)
 
 
+def format_url(url: str) -> str:
+    return "\n".join([
+        f"── 換頁，目前網址：{url}",
+        "   這一頁若是指定網址，寫法：",
+        f"    - goto: {yq(url)}",
+    ])
+
+
 def cmd_pick(cfg: dict, url: str | None) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -942,18 +950,35 @@ def cmd_pick(cfg: dict, url: str | None) -> int:
     LOG_DIR.mkdir(exist_ok=True)
     counter = {"n": 0}
 
-    def on_pick(source, info):
-        counter["n"] += 1
-        text = format_pick(counter["n"], info)
+    def emit(text: str) -> None:
         print(text, flush=True)
         with out_file.open("a", encoding="utf-8") as f:
             f.write(text + "\n")
 
+    def on_pick(source, info):
+        counter["n"] += 1
+        emit(format_pick(counter["n"], info))
+
+    last_url = {"u": ""}
+
+    def on_nav(frame):
+        """換頁時顯示目前網址，指定網址可以直接複製。"""
+        try:
+            if frame.parent_frame is not None:
+                return
+            url = frame.url
+        except Exception:
+            return
+        if not url or url.startswith("about:") or url == last_url["u"]:
+            return
+        last_url["u"] = url
+        emit(format_url(url))
+
     b = cfg["browser"]
     with out_file.open("a", encoding="utf-8") as f:
         f.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S}  {target} =====\n")
-    print("瀏覽器開啟後，照平常打卡的順序操作（登入、點 3 個位置、輸入密碼…）。")
-    print("每點一下，這裡會顯示那個位置在 config.yaml 的寫法。")
+    print("瀏覽器開啟後，照平常打卡的順序操作（登入、進入 3 個指定網址、輸入密碼…）。")
+    print("每點一下，這裡會顯示那個位置在 config.yaml 的寫法；每換一頁，會顯示目前網址。")
     print("⚠ 最後的「確定」請用【滑鼠右鍵】點：只記錄位置，不會真的按下，避免多打一次卡。")
     print(f"全部紀錄也會存到 {out_file}")
     print("操作完把瀏覽器視窗關掉即可結束。\n")
@@ -966,6 +991,7 @@ def cmd_pick(cfg: dict, url: str | None) -> int:
         )
         context.expose_binding("__punchPick", on_pick)
         context.add_init_script(PICK_JS)
+        context.on("page", lambda pg: pg.on("framenavigated", on_nav))
         page = context.new_page()
         page.goto(resolve_url(target, cfg))
         try:
