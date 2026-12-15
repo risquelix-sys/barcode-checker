@@ -867,7 +867,8 @@ PICK_JS = r"""
     if (title) { const s = tag + '[title="' + esc(title) + '"]'; if (uniq(s, el)) return s; }
     return cssPath(el);
   };
-  document.addEventListener('click', (e) => {
+  const onPick = (e, rightClick) => {
+    if (rightClick) e.preventDefault();
     let el = e.target;
     const c = el.closest && el.closest('button,a,input,select,textarea,label,[onclick],[role=button],[role=link]');
     if (c) el = c;
@@ -890,9 +891,13 @@ PICK_JS = r"""
     const label = (el.innerText || el.value || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 30);
     try {
       window.__punchPick({ x: Math.round(x), y: Math.round(y), selector: suggest(el), frames, cross,
-                           isInput, isPassword: type === 'password', isSelect: tag === 'select', tag, label });
+                           isInput, isPassword: type === 'password', isSelect: tag === 'select', tag, label,
+                           rightClick });
     } catch (err) {}
-  }, true);
+  };
+  // 左鍵：記錄並照常點下去；右鍵：只記錄位置，不會真的按（用在最後的「確定」）
+  document.addEventListener('click', (e) => onPick(e, false), true);
+  document.addEventListener('contextmenu', (e) => onPick(e, true), true);
 })();
 """
 
@@ -906,7 +911,8 @@ def format_pick(n: int, info: dict) -> str:
     """把點擊位置轉成可以直接貼進 config.yaml 的寫法。"""
     act = "select" if info.get("isSelect") else ("fill" if info.get("isInput") else "click")
     value_line = "      value: " + ("'{password}'" if info.get("isPassword") else "'{username}'")
-    lines = [f"── 第 {n} 次點擊：<{info.get('tag')}> {info.get('label') or ''}"]
+    how = "右鍵，只記錄未按下" if info.get("rightClick") else "點擊"
+    lines = [f"── 第 {n} 次{how}：<{info.get('tag')}> {info.get('label') or ''}"]
     lines.append("   寫法 A（建議，畫面改版也比較不會跑掉）：")
     lines.append(f"    - {act}: {yq(info['selector'])}")
     fr = info.get("frames") or []
@@ -948,7 +954,7 @@ def cmd_pick(cfg: dict, url: str | None) -> int:
         f.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S}  {target} =====\n")
     print("瀏覽器開啟後，照平常打卡的順序操作（登入、點 3 個位置、輸入密碼…）。")
     print("每點一下，這裡會顯示那個位置在 config.yaml 的寫法。")
-    print("⚠ 最後的「確定」可以不要真的按，避免多打一次卡。")
+    print("⚠ 最後的「確定」請用【滑鼠右鍵】點：只記錄位置，不會真的按下，避免多打一次卡。")
     print(f"全部紀錄也會存到 {out_file}")
     print("操作完把瀏覽器視窗關掉即可結束。\n")
     with sync_playwright() as p:
